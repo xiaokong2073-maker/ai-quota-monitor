@@ -112,8 +112,21 @@ def date_string(post: dict) -> str:
     return ""
 
 def fetch_timeline(source: Source) -> list[Item]:
-    url = API.format(handle=urllib.parse.quote(source.handle, safe="")) + "?count=100&with_replies=1"
-    payload = json.loads(fetch_bytes(url, "application/json"))
+    base = API.format(handle=urllib.parse.quote(source.handle, safe=""))
+    # FxTwitter's documented with_replies uses an alternate upstream timeline.
+    # Try its ordinary/default-size timeline when the alternate path returns 400/404.
+    queries = ("count=100&with_replies=1", "count=20&with_replies=1", "count=20")
+    for i, query in enumerate(queries):
+        try:
+            payload = json.loads(fetch_bytes(base + "?" + query, "application/json"))
+            if i == 2:
+                print(f"::warning::{source.name}：回复时间线暂不可用，本次仅检查主帖。")
+            elif i == 1:
+                print(f"{source.name}：使用默认长度的含回复时间线。")
+            break
+        except urllib.error.HTTPError as exc:
+            if i == len(queries)-1 or exc.code not in {400,404}:
+                raise
     if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
         raise ValueError("unexpected timeline response")
     out = {}

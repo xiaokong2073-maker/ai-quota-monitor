@@ -166,6 +166,19 @@ class SourceTests(unittest.TestCase):
             self.assertEqual(len(out),1)
             self.assertEqual(out[0].key,"11")
             self.assertIn("with_replies=1",f.call_args.args[0])
+    def test_timeline_404_fallback_to_documented_normal_timeline(self):
+        error=urllib.error.HTTPError("https://api.fxtwitter.com/",404,"Not Found",{},None)
+        raw=json.dumps({"results":[{"id":"11","author":{"screen_name":"thsottiaux"},"text":"Quota reset!"}]}).encode()
+        with patch("sources.fetch_bytes",side_effect=[error,error,raw]) as fetch:
+            self.assertEqual(len(s.fetch_timeline(SOC)),1)
+            self.assertIn("count=20&with_replies=1",fetch.call_args_list[1].args[0])
+            self.assertTrue(fetch.call_args_list[2].args[0].endswith("?count=20"))
+    def test_timeline_no_bypass_for_forbidden(self):
+        error=urllib.error.HTTPError("https://api.fxtwitter.com/",403,"Forbidden",{},None)
+        with patch("sources.fetch_bytes",side_effect=error) as fetch:
+            with self.assertRaises(urllib.error.HTTPError):
+                s.fetch_timeline(SOC)
+            self.assertEqual(fetch.call_count,1)
     def test_policy_visible_table_rows(self):
         html=b"""<html><head><script>quota increased to infinity</script></head><body>
         <nav>Fake quota reset</nav><main><h1>Codex</h1><p>Details for personal users.</p>
