@@ -1,0 +1,100 @@
+name: AI quota monitor
+
+on:
+  schedule:
+    # Target a five-minute cadence; avoid the busiest start of the hour.
+    - cron: '3-59/5 * * * *'
+  push:
+    branches: [main]
+    paths:
+      - 'ai-quota-monitor/**'
+      - '.github/workflows/ai-quota-monitor.yml'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'preview: 检查数据源 / test: 测试邮箱 / monitor: 正式监测'
+        type: choice
+        options:
+          - preview
+          - test
+          - monitor
+        default: preview
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ai-quota-monitor
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name != 'schedule' || vars.AI_QUOTA_MONITOR_ENABLED != 'false')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      QQ_MAIL_ADDRESS: ${{ secrets.QQ_MAIL_ADDRESS }}
+      QQ_MAIL_AUTH_CODE: ${{ secrets.QQ_MAIL_AUTH_CODE }}
+      QQ_MAIL_TO: ${{ secrets.QQ_MAIL_TO }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run unit tests
+        if: github.event_name == 'push'
+        run: cd ai-quota-monitor && python3 -m unittest -v test_monitor.py
+
+      - name: Waiting for mailbox configuration
+        if: github.event_name == 'schedule' && (env.QQ_MAIL_ADDRESS == '' || env.QQ_MAIL_AUTH_CODE == '')
+        run: echo 'Configure QQ_MAIL_ADDRESS and QQ_MAIL_AUTH_CODE in repository Actions secrets.'
+
+      - name: Test QQ Mail
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'test'
+        run: python3 ai-quota-monitor/qq_mail_notify.py --test
+
+      - name: Check sources without sending mail
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'preview')
+        run: |
+          set -euo pipefail
+          tempdir="$(mktemp -d)"
+          trap 'rm -rf "$tempdir"' EXIT
+          token="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+          echo "::stop-commands::$token"
+          result=0
+          python3 ai-quota-monitor/monitor.py --state "$tempdir/state.json" --preview || result=$?
+          echo "::$token::"
+          exit "$result"
+
+      - name: Monitor and persist checkpoint
+        if: (github.event_name == 'schedule' && env.QQ_MAIL_ADDRESS != '' && env.QQ_MAIL_AUTH_CODE != '') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'monitor')
+        shell: bash
+        run: |
+          set -euo pipefail
+          tempdir="$(mktemp -d)"
+          trap 'rm -rf "$tempdir"' EXIT
+          parent=""
+          branch=refs/heads/ai-quota-monitor-state
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            git fetch --no-tags origin "$branch"
+            parent="$(git rev-parse FETCH_HEAD)"
+            git show "$parent:state.json" > "$tempdir/state.json"
+            cp "$tempdir/state.json" "$tempdir/old.json"
+          else
+            status=$?
+            if [[ "$status" -ne 2 ]]; then exit "$status"; fi
+          fi
+          python3 ai-quota-monitor/monitor.py --state "$tempdir/state.json"
+          if [[ ! -f "$tempdir/state.json" ]]; then exit 1; fi
+          if [[ -f "$tempdir/old.json" ]] && cmp -s "$tempdir/old.json" "$tempdir/state.json"; then
+            echo "No checkpoint changes."
+            exit 0
+          fi
+          git config user.name 'ai-quota-monitor[bot]'
+          git config user.email 'ai-quota-monitor[bot]@users.noreply.github.com'
+          blob="$(git hash-object -w "$tempdir/state.json")"
+          tree="$(printf '100644 blob %s\tstate.json\n' "$blob" | git mktree)"
+          if [[ -n "$parent" ]]; then
+            commit="$(git commit-tree "$tree" -p "$parent" -m 'Update AI quota monitor checkpoint')"
+          else
+            commit="$(git commit-tree "$tree" -m 'Initialize AI quota monitor checkpoint')"
+          fi
+          git push origin "$commit:$branch"
