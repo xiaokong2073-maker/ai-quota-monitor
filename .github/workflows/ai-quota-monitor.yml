@@ -2,8 +2,8 @@ name: AI quota monitor
 
 on:
   schedule:
-    # Target a five-minute cadence; avoid the busiest start of the hour.
-    - cron: '3-59/5 * * * *'
+    # Social sources every 15 minutes; the Python scheduler gates official sources to 2 hours.
+    - cron: '7,22,37,52 * * * *'
   push:
     branches: [main]
     paths:
@@ -31,7 +31,7 @@ jobs:
   monitor:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name != 'schedule' || vars.AI_QUOTA_MONITOR_ENABLED != 'false')
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     env:
       QQ_MAIL_ADDRESS: ${{ secrets.QQ_MAIL_ADDRESS }}
       QQ_MAIL_AUTH_CODE: ${{ secrets.QQ_MAIL_AUTH_CODE }}
@@ -52,7 +52,7 @@ jobs:
         run: python3 ai-quota-monitor/qq_mail_notify.py --test
 
       - name: Check sources without sending mail
-        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'preview')
+        if: (github.event_name == 'push' && (env.QQ_MAIL_ADDRESS == '' || env.QQ_MAIL_AUTH_CODE == '')) || (github.event_name == 'workflow_dispatch' && inputs.mode == 'preview')
         run: |
           set -euo pipefail
           tempdir="$(mktemp -d)"
@@ -65,7 +65,7 @@ jobs:
           exit "$result"
 
       - name: Monitor and persist checkpoint
-        if: (github.event_name == 'schedule' && env.QQ_MAIL_ADDRESS != '' && env.QQ_MAIL_AUTH_CODE != '') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'monitor')
+        if: ((github.event_name == 'schedule' || github.event_name == 'push') && env.QQ_MAIL_ADDRESS != '' && env.QQ_MAIL_AUTH_CODE != '') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'monitor')
         shell: bash
         run: |
           set -euo pipefail
@@ -82,11 +82,16 @@ jobs:
             status=$?
             if [[ "$status" -ne 2 ]]; then exit "$status"; fi
           fi
-          python3 ai-quota-monitor/monitor.py --state "$tempdir/state.json"
+          args=(--state "$tempdir/state.json")
+          if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then args+=(--scheduled); fi
+          status=0
+          python3 ai-quota-monitor/monitor.py "${args[@]}" || status=$?
+          # Exit 2 means all checked sources failed, but health state must be committed.
+          if [[ "$status" -ne 0 && "$status" -ne 2 ]]; then exit "$status"; fi
           if [[ ! -f "$tempdir/state.json" ]]; then exit 1; fi
           if [[ -f "$tempdir/old.json" ]] && cmp -s "$tempdir/old.json" "$tempdir/state.json"; then
             echo "No checkpoint changes."
-            exit 0
+            exit "$status"
           fi
           git config user.name 'ai-quota-monitor[bot]'
           git config user.email 'ai-quota-monitor[bot]@users.noreply.github.com'
@@ -98,3 +103,4 @@ jobs:
             commit="$(git commit-tree "$tree" -m 'Initialize AI quota monitor checkpoint')"
           fi
           git push origin "$commit:$branch"
+          exit "$status"

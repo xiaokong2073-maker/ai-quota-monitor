@@ -1,0 +1,18 @@
+{
+  "official_interval_minutes": 120,
+  "failure_alert_after": 3,
+  "history_days": 90,
+  "max_seen_per_source": 3000,
+  "weekly_report": true,
+  "sources": [
+    {"id":"thsottiaux","kind":"social","product":"Codex","name":"Codex · Tibo","handle":"thsottiaux"},
+    {"id":"_mohansolo","kind":"social","product":"Antigravity","name":"Antigravity · Mohan","handle":"_mohansolo"},
+    {"id":"codex_changelog","kind":"news","product":"Codex","name":"OpenAI · ChatGPT/Codex 更新日志","url":"https://learn.chatgpt.com/docs/changelog"},
+    {"id":"codex_pricing","kind":"policy","product":"Codex","name":"OpenAI · Codex 额度说明","url":"https://chatgpt.com/codex/pricing/"},
+    {"id":"codex_help","kind":"policy","product":"Codex","name":"OpenAI · Codex 帮助中心","url":"https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan"},
+    {"id":"antigravity_blog","kind":"rss","product":"Antigravity","name":"Google · Antigravity 官方博客","url":"https://antigravity.google/blog/rss.xml","fallback_url":"https://antigravity.google/blog/"},
+    {"id":"antigravity_changelog","kind":"news","product":"Antigravity","name":"Google · Antigravity 更新日志","url":"https://antigravity.google/docs/changelog/"},
+    {"id":"antigravity_plans","kind":"policy","product":"Antigravity","name":"Google · Antigravity 套餐规则","url":"https://antigravity.google/docs/plans/"},
+    {"id":"gemini_limits","kind":"policy","product":"Gemini Apps","name":"Google · Gemini Apps 额度说明","url":"https://support.google.com/gemini/answer/16275805?hl=en"}
+  ]
+}

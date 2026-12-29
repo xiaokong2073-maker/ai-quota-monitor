@@ -40,16 +40,23 @@ def local_time(value: str) -> str:
     return "未能解析"
 
 
-def build_digest(events: list[Event]) -> tuple[str, str]:
-    lines = [
-        f"检测到 {len(events)} 条新的额度相关动态。",
-        "来源为公开 X 动态（通过 FxTwitter API 获取）。关键词识别结果需结合原文核对，"
-        "公告发布时间不一定是实际重置时间，适用套餐以官方说明和个人账户显示为准。",
-    ]
-    for i, event in enumerate(events, 1):
-        lines.extend(["", f"{i}. {event.title}", f"发布时间 {local_time(event.pub_date)}",
-                      event.description, f"原文 {event.link}"])
-    return f"AI 额度监测｜{len(events)} 条新动态", "\n".join(lines)
+def build_digest(events: list[Event], notices: list[str] | None = None, *,
+                 detected_at: str = "") -> tuple[str, str]:
+    notices = notices or []
+    lines = ["AI 额度公告监测 · V2", f"检测时间：{local_time(detected_at)}"]
+    if events:
+        lines.extend(["", f"【新额度相关动态：{len(events)} 条】"])
+        for i, event in enumerate(events, 1):
+            lines.extend(["", f"{i}. {event.title}", f"发布时间：{local_time(event.pub_date)}",
+                          event.description, f"原文：{event.link}"])
+        lines.extend(["", "公开来源的关键词匹配需结合原文核对；规则变动、预告不等于个人账号额度已到账。"])
+    if notices:
+        lines.extend(["", "【监测运行状态】", *notices])
+    lines.extend(["", "项目： https://github.com/xiaokong2073-maker/ai-quota-monitor"])
+    subject = f"AI 额度监测｜{len(events)} 条新动态" if events else "AI 额度监测｜运行状态提醒"
+    if events and notices:
+        subject += f" · {len(notices)} 条运行提醒"
+    return subject, "\n".join(lines)
 
 
 def read_mail_config() -> tuple[str, str, str]:
