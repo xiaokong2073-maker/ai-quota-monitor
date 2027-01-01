@@ -15,27 +15,29 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from qq_mail_notify import Event, build_digest, local_time, read_mail_config, send_mail
-from sources import Source, Item, QUOTA, RESET, digest, norm, fetch_source
+from qq_mail_notify import Event, RESET_STATUS, build_digest, local_time, read_mail_config, send_mail
+from sources import Source, Item, digest, norm, fetch_source
 
 CONFIG_FILE = Path(__file__).with_name("config.json")
-INCREASE = re.compile(r"\b(?:increas(?:e|ed|ing)|rais(?:e|ed|ing)|boost(?:s|ed|ing)?|doubl(?:e|ed|ing)|tripl(?:e|ed|ing)|higher|more generous|extra|additional|\d+x)\b", re.I)
-DECREASE = re.compile(r"\b(?:decreas(?:e|ed|ing)|reduc(?:e|ed|ing|tion)|lower|cut(?:s|ting)?|restrict(?:ed|ion)?)\b", re.I)
+# Strict alert classifier. "usage" alone is NOT an account quota.
+QUOTA_TARGET = re.compile(r"\b(?:quotas?|(?:rate|usage|weekly|daily|session|five[- ]hour|5[- ]hour|message|prompt|request|compute[- ]based)[- ]limits?|(?:usage|weekly|daily)[- ]allowances?|(?:codex|gemini|antigravity)[- ]usage limits?)\b", re.I)
+PLAN_RESET = re.compile(r"\b(?:plus|pro|ultra|business|enterprise|free)\s+(?:usage[- ]?)?reset\b", re.I)
+RESET_ACTION = re.compile(r"\b(?:resets?|resetting|refill(?:s|ed|ing)?|replenish(?:es|ed|ing)?|refresh(?:es|ed|ing)?|restor(?:e|es|ed|ing))\b", re.I)
+BANKED = re.compile(r"\b(?:banked|one[- ]time|bonus|extra|promotional)\b.{0,30}\breset(?:s)?\b|\breset (?:cards?|tokens?|credits?)\b", re.I)
 UNRELATED = re.compile(r"\b(?:password|factory|device|phone|keyboard|git|cache|settings|two.factor|2fa|conversation|session state)\s+reset\b|\breset\s+(?:your|the|my)\s+(?:password|device|phone|settings)\b", re.I)
-NEGATIVE = re.compile(r"\b(?:no|not|never|won't|cannot|can't|unable to|waiting for|when will|didn't|doesn't|hasn't|have not)\b.{0,35}\b(?:reset|refill|refresh|increase)\b", re.I)
-FUTURE = re.compile(r"\b(?:tomorrow|tonight|soon|next week|later today|will|going to|plan(?:ning)? to|scheduled to|rolling out)\b", re.I)
-DONE = re.compile(r"\b(?:done|completed?|finished|already|just|now|has been|have been|we've|we have|did|pressed|reset for everyone|back to)\b", re.I)
-HINT = re.compile(r"\b(?:something (?:was |got )?pressed|pressed (?:the|a|that) button|pressed something|back to\s*100\s*%|reset again|reset(?:s|ting)? (?:today|tomorrow|tonight|everyone)|(?:plus|pro|ultra) reset)(?=\W|$)", re.I)
-FAQ = re.compile(r"\b(?:how (?:to|do|can|does)|what happens|if you |when you |you can wait|once you exhaust|when your)\b", re.I)
-LABELS = {
-    "reset_done":"高｜可能已重置",
-    "reset_forecast":"高｜重置预告",
-    "reset_hint":"待确认｜重置相关动态",
-    "increase":"中｜可能提高额度",
-    "decrease":"中｜可能降低额度",
-    "policy":"中｜官方额度规则变化",
-    "policy_preview":"预览｜当前官方额度规则",
-}
+TECHNICAL = re.compile(r"\b(?:stack usage|analytics|usage menus?|quota reset (?:menu|button|indicator|dialog|ui|page|feature|option|command|logic|system|mechanism)|(?:quota|rate limit|usage limit) (?:display|indicator|counter|menu|button)|rate limit counters?|backend|request handler|refactor|bug(?:fix)?|fix(?:ed|es)?|unit tests?|error handling|telemetry)\b", re.I)
+NEGATIVE = re.compile(r"\b(?:no|not|never|won't|cannot|can't|unable to|waiting for|when will|didn't|doesn't|hasn't|haven't|don't|have not)\b.{0,50}\b(?:reset|refill|refresh|restore)\b|\b(?:reset|refill|refresh)\b.{0,20}\b(?:not yet|not completed|not complete|not done|not finished|not applied|not propagated|didn't happen|not happening|hasn't happened)\b", re.I)
+FAQ = re.compile(r"\b(?:how (?:to|do|can|does)|what happens|if you |when you |you can wait|once you exhaust|when your|may occasionally|may offer|can offer|can use|normally|typically|you can check|wait until|wait for the next|supports? resetting|my (?:weekly |daily )?quota)\b", re.I)
+ROUTINE = re.compile(r"\b(?:every|each|per)\s+(?:(?:\d+|one|five|seven)\s+)?(?:hours?|days?|weeks?|months?)\b|\b(?:regular|routine|recurring|normal|automatic weekly)\s+(?:weekly\s+)?(?:reset|refresh)\b", re.I)
+FUTURE = re.compile(r"\b(?:tomorrow|tonight|soon|next week|later today|will|going to|plan(?:ning)? to|scheduled to|expect(?:ed)? to|by\s+\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?))\b", re.I)
+COMPLETED = re.compile(r"\b(?:done|completed?|finished|fully propagated|has been reset|have been reset|was reset|were reset|has been refilled|have been refilled|was refilled|we (?:have |just |already )?(?:reset|refilled|replenished|restored)|(?:has|have) (?:just |already )?(?:reset|refilled|replenished|restored))\b", re.I)
+PROGRESS = re.compile(r"\b(?:resetting|refilling|replenishing|refreshing|restoring|rolling out|in progress|started)\b", re.I)
+GRANTED = re.compile(r"\b(?:grant(?:s|ed|ing)?|issu(?:e|ed|ing)|giv(?:e|en|ing)|added|deposited|receiv(?:e|ed|ing)|got|available now)\b", re.I)
+GRANT_DONE = re.compile(r"\b(?:granted|issued|given|added|deposited|received|got|available now)\b", re.I)
+PLAN_AUDIENCE = re.compile(r"\b(?:plus|pro|ultra|business|enterprise|free)\s+(?:users?|subscribers?|accounts?)\b", re.I)
+PERSONAL_COUNTDOWN = re.compile(r"^(?:your|my)\s+(?:(?:normal|regular|scheduled|weekly|daily|five[- ]hour|5[- ]hour)\s+)*(?:quota|(?:usage|rate)[- ]limits?)\b", re.I)
+ANNOUNCED = re.compile(r"\b(?:for all\b.{0,35}\b(?:users|accounts|subscribers)|for everyone|for (?:all )?(?:plus|pro|ultra|business|enterprise|free) users)\b|\b(?:quota|usage[- ]limit|rate[- ]limit)\s+reset\s*[!.]?$", re.I)
+MAX_ANNOUNCEMENT_AGE = 72 * 3600
 
 @dataclass(frozen=True)
 class Settings:
@@ -57,30 +59,59 @@ def load_config(path: Path = CONFIG_FILE) -> Settings:
     return config
 
 def classify(text: str, kind: str = "social") -> str | None:
-    if UNRELATED.search(text) or NEGATIVE.search(text):
+    """Only explicit account-limit resets are alertable, not quota policy or tech changes."""
+    if kind == "policy":
         return None
-    q = bool(QUOTA.search(text))
-    reset = bool(RESET.search(text))
-    if kind == "rss" and re.search(r"\b(?:changes? to|updat(?:e|es|ed|ing)|new)\b.{0,40}\b(?:antigravity|subscription)\b.{0,28}\b(?:plans?|pricing|quotas?)\b", text, re.I):
-        return "policy"
-    # A routine FAQ or an engineering fix mentioning a limit is not a reset announcement.
-    if kind != "social" and (FAQ.search(text) or re.search(r"\b(?:fix(?:ed|es)?|bug|refactor|test(?:s|ing)?|error handling)\b", text, re.I)):
-        return None
-    if reset and (q or (kind == "social" and HINT.search(text))):
-        if FUTURE.search(text):
+    for clause in re.split(r"(?<=[.!?])\s+|[;\n]+", text):
+        if not clause.strip() or clause.rstrip().endswith("?") or UNRELATED.search(clause) or TECHNICAL.search(clause) or NEGATIVE.search(clause) or FAQ.search(clause) or PERSONAL_COUNTDOWN.search(clause.strip()):
+            continue
+        target = bool(QUOTA_TARGET.search(clause) or (kind == "social" and PLAN_RESET.search(clause)))
+        banked = bool(BANKED.search(clause))
+        if not RESET_ACTION.search(clause) or not (target or (kind == "social" and banked and (ANNOUNCED.search(clause) or PLAN_AUDIENCE.search(clause)))):
+            continue
+        if ROUTINE.search(clause) and not banked:
+            continue
+        if banked and GRANTED.search(clause):
+            if FUTURE.search(clause):
+                return "reset_grant_forecast"
+            return "reset_granted" if GRANT_DONE.search(clause) else "reset_grant_in_progress"
+        if banked:
+            # A reference to reset cards alone is not a grant or a completed reset.
+            continue
+        if FUTURE.search(clause):
             return "reset_forecast"
-        if DONE.search(text):
+        if COMPLETED.search(clause):
             return "reset_done"
-        return "reset_hint"
-    if kind == "social" and HINT.search(text):
-        return "reset_hint"
-    if q and DECREASE.search(text):
-        return "decrease"
-    if q and INCREASE.search(text):
-        return "increase"
-    if kind != "social" and q and re.search(r"\b(?:new|change(?:s|d)?|update(?:s|d)?|introduc(?:e|ed|ing)|combin(?:e|ed|ing)|shared pool)\b", text, re.I):
-        return "policy"
+        if PROGRESS.search(clause):
+            return "reset_in_progress"
+        if ANNOUNCED.search(clause):
+            return "reset_announced"
     return None
+
+
+def recent_announcement(item: Item, now: int) -> bool:
+    """Ignore undated or stale pages so rewritten historical snippets do not trigger."""
+    import email.utils
+    if not item.date:
+        return False
+    try:
+        date = email.utils.parsedate_to_datetime(item.date)
+        if date.tzinfo is None:
+            return False
+        age = now - date.timestamp()
+        return -3600 <= age <= MAX_ANNOUNCEMENT_AGE
+    except (ValueError, TypeError, OverflowError):
+        return False
+
+def announcement_scope(text: str) -> str:
+    """Only repeat explicitly stated audience; never infer subscription coverage."""
+    matches = re.findall(r"\b(Plus|Pro|Ultra|Business|Enterprise|Free)\s+(?:users?|accounts?|subscribers?|reset)\b", text, re.I)
+    if matches:
+        return "原文提到：" + "、".join(dict.fromkeys(x.title() for x in matches)) + "（其他套餐未确认）"
+    if re.search(r"\b(?:for (?:all (?:our )?(?:(?:Codex|Gemini|Antigravity)\s+)?users|everyone)|all (?:our )?users)\b", text, re.I):
+        return "原文提到所有用户（实际适用范围仍以账号为准）"
+    return "原文未明确适用套餐，请核对公告和账号额度"
+
 
 def empty_state(now: int) -> dict:
     return {"version":2,"sources":{},"recent_alerts":[],"last_report":now}
@@ -160,8 +191,8 @@ def duplicate(candidate: dict, recent: list[dict]) -> bool:
     return False
 
 def event(source: Source, item: Item, category: str) -> Event:
-    return Event(f"{source.id}:{item.key}", f"{source.product}｜{LABELS[category]}", item.url,
-                 item.date, f"来源：{source.name}\n{item.text[:1000]}")
+    return Event(f"{source.id}:{item.key}", f"{source.product}｜{RESET_STATUS[category][0]}", item.url,
+                 item.date, item.text[:1500], source.product, category, source.name, announcement_scope(item.text))
 
 def describe_error(exc: Exception) -> str:
     return f"HTTP {exc.code}" if isinstance(exc,urllib.error.HTTPError) else type(exc).__name__
@@ -224,24 +255,14 @@ def scan(path: Path, config: Settings, fetch: Callable[[Source],list[Item]], del
             before=info["seen"]
             initial=not info["initialized"]
             if source.kind == "policy":
-                added=set(unique)-set(before)
-                removed=set(before)-set(unique)
-                if preview or (not initial and (added or removed)):
-                    snippets=[unique[k].text[:260] for k in sorted(added or set(unique))[:3]] if (added or preview) else []
-                    detail=f"相关段落新增/变化 {len(added)} 条，移除 {len(removed)} 条。"
-                    if snippets:
-                        detail+="\n"+"\n".join(f"• {s}" for s in snippets)
-                    detail+="\n这表示公开规则页面变化，不代表个人额度已实际重置。"
-                    item=Item(digest("\n".join(sorted(unique))),detail,source.url)
-                    events.append(event(source,item,"policy_preview" if preview else "policy"))
-                # Store current selected quota passages; order changes alone don't trigger mail.
+                # Static pricing/help changes are diagnostic only, not reset notifications.
                 seen={k:before.get(k,now) for k in unique}
             else:
                 seen=dict(before)
                 for key,item in unique.items():
                     if preview or (not initial and key not in before):
                         category=classify(item.text,source.kind)
-                        if category:
+                        if category and recent_announcement(item,now):
                             signature=alert_key(source,category,item.text,now)
                             if preview or not duplicate(signature,recent):
                                 events.append(event(source,item,category))
@@ -268,9 +289,9 @@ def scan(path: Path, config: Settings, fetch: Callable[[Source],list[Item]], del
             print("只读预览（不会发邮件或保存状态）\n"+subject+"\n"+body)
         else:
             deliver(subject,body)
-            print(f"SMTP 已接受通知：{len(events)} 条动态、{len(notices)} 条运行提醒。")
+            print(f"SMTP 已接受通知：{len(events)} 条额度重置公告、{len(notices)} 条运行提醒。")
     else:
-        print("没有新匹配动态或运行提醒，不发送邮件。")
+        print("没有新的明确额度重置公告或运行提醒，不发送邮件。")
     if not preview:
         state["recent_alerts"]=recent[-400:]
         if state!=old or not path.is_file():

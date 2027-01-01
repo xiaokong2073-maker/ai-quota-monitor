@@ -68,18 +68,18 @@ class MonitorTests(unittest.TestCase):
         before=self.path.read_bytes()
         self.run_scan(NOW+900,scheduled=True)
         self.assertEqual(before,self.path.read_bytes())
-    def test_policy_add_remove_and_order(self):
+    def test_policy_add_remove_and_order_is_silent(self):
         self.run_scan()
         self.data[PAGE.id]=[item("b","Plus quota refreshed every 3 hours.",PAGE)]
-        self.assertEqual(self.run_scan(NOW+7200),(1,0,4))
-        self.assertIn("官方额度规则变化",self.sent[0][1])
-        self.assertIn("不代表个人额度已实际重置",self.sent[0][1])
+        self.assertEqual(self.run_scan(NOW+7200),(0,0,4))
+        self.assertEqual(set(self.state()["sources"][PAGE.id]["seen"]),{"b"})
         self.data[PAGE.id].append(item("c","Ultra has higher quota.",PAGE))
-        self.assertEqual(self.run_scan(NOW+14400),(1,0,4))
+        self.assertEqual(self.run_scan(NOW+14400),(0,0,4))
         self.data[PAGE.id].reverse()
         self.assertEqual(self.run_scan(NOW+21600),(0,0,4))
         self.data[PAGE.id].pop()
-        self.assertEqual(self.run_scan(NOW+28800),(1,0,4))
+        self.assertEqual(self.run_scan(NOW+28800),(0,0,4))
+        self.assertEqual(self.sent,[])
     def test_dedup_cross_sources_but_not_products(self):
         self.run_scan()
         text="We have reset the Codex weekly quota for all users today."
@@ -120,7 +120,7 @@ class MonitorTests(unittest.TestCase):
     def test_delivery_failure_preserves_checkpoint(self):
         self.run_scan()
         before=self.path.read_bytes()
-        self.data[SOC.id].append(item(3,"Weekly quota increased"))
+        self.data[SOC.id].append(item(3,"We have reset the Codex weekly quota for everyone."))
         with self.assertRaises(smtplib.SMTPException):
             m.scan(self.path,self.config,self.fetch,lambda *_: (_ for _ in ()).throw(smtplib.SMTPException("failure")),now=NOW+900)
         self.assertEqual(before,self.path.read_bytes())
@@ -138,7 +138,7 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(len(self.sent),1)
     def test_migrate_v1(self):
         self.path.write_text(json.dumps({"version":1,"accounts":{SOC.id:["1"],GOO.id:["2"]}}))
-        self.data[SOC.id].append(item(3,"We will reset again tomorrow."))
+        self.data[SOC.id].append(item(3,"We will reset the Codex quota tomorrow."))
         self.assertEqual(self.run_scan(),(1,0,4))
         self.assertEqual(self.state()["version"],2)
         self.assertIn("1",self.state()["sources"][SOC.id]["seen"])
@@ -149,13 +149,143 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(len(result),100)
         self.assertIn("0",result)
     def test_filter(self):
-        cases={"We will reset again tomorrow":"reset_forecast","Plus reset got a bit stuck, but done now":"reset_done",
-               "Resetting Gemini quota for everyone":"reset_hint","Weekly quota increased":"increase",
-               "Back to 100%":"reset_hint","Something was pressed":"reset_hint",
-               "No quota reset today":None,"How to reset your password today":None,"Happy holidays!":None,
-               "The weekly quota was reduced":"decrease","A new model was released":None}
+        cases={"We will reset the Codex quota tomorrow":"reset_forecast",
+               "Plus reset got a bit stuck, but done now":"reset_done",
+               "Resetting Gemini quota for everyone":"reset_in_progress",
+               "Weekly quota increased":None,
+               "Back to 100%":None,"Something was pressed":None,
+               "No quota reset today":None,"How to reset your password today":None,
+               "Happy holidays!":None,"The weekly quota was reduced":None,"A new model was released":None}
         for text,expected in cases.items():
             self.assertEqual(m.classify(text),expected,text)
+
+
+class ResetOnlyRegressionTests(unittest.TestCase):
+    setUp=MonitorTests.setUp
+    tearDown=MonitorTests.tearDown
+    fetch=MonitorTests.fetch
+    send=MonitorTests.send
+    run_scan=MonitorTests.run_scan
+    state=MonitorTests.state
+    # Reproduced from the user's QQ mail, not fabricated model-generated examples.
+    def test_reported_changelog_false_positives(self):
+        for text in (
+            "#46107 Box app-server request handler futures to reduce stack usage @etraut-openai",
+            "#46862 Refresh analytics on identity changes and compact usage menus @etraut-openai",
+            "#44176 Reduce TUI stack usage during session transitions @copyberry",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(m.classify(text,"news"))
+
+    def test_ordinary_quota_changes_and_routine_refresh_are_not_extra_resets(self):
+        for text in (
+            "Weekly quota increased",
+            "The weekly quota was reduced",
+            "Usage limits may change",
+            "Your usage limit refreshes every five hours",
+            "Quota resets every week",
+            "If you run out of quota, wait until it resets",
+            "OpenAI may occasionally offer a one-time reset for Codex",
+            "We are working on a new quota reset menu",
+            "Reset the rate limit counter in the backend",
+            "We will reset the password tomorrow",
+            "We will reset again tomorrow",
+            "Something was pressed",
+            "Back to 100%",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(m.classify(text,"social"))
+
+    def test_clear_completed_forecast_and_in_progress(self):
+        cases={
+            "We have reset the Codex quota for everyone now.":"reset_done",
+            "Plus reset got a bit stuck, but done now.":"reset_done",
+            "We will reset the Codex quota tomorrow.":"reset_forecast",
+            "Resetting Gemini quota again for all Antigravity users without changing weekly refresh time!":"reset_in_progress",
+            "All Plus users have been granted a one-time banked usage-limit reset.":"reset_granted",
+        }
+        for text,expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(m.classify(text),expected)
+
+    def test_personal_routine_countdowns_not_extra_announcement(self):
+        for text in ("Your quota will reset tomorrow.", "Your normal quota reset is tomorrow.", "Your scheduled weekly quota reset is tomorrow."):
+            self.assertIsNone(m.classify(text,"social"),text)
+
+    def test_ongoing_reset_card_grant_not_completed(self):
+        self.assertEqual(m.classify("We are granting a one-time banked usage-limit reset to all Plus users."),"reset_grant_in_progress")
+
+    def test_banked_grant_with_explicit_plan_but_no_generic_quota_word(self):
+        self.assertEqual(m.classify("All Plus users have received a banked reset."),"reset_granted")
+    def test_policy_page_noise_does_not_send(self):
+        self.run_scan()
+        self.data[PAGE.id]=[item("b","Plus quota refreshed every 3 hours.",PAGE)]
+        self.assertEqual(self.run_scan(NOW+7200),(0,0,4))
+        self.assertEqual(self.sent,[])
+
+    def test_undated_news_does_not_send_historical_reset(self):
+        self.run_scan()
+        self.data[NEWS.id]=[s.Item("historical","We have reset Codex quota for everyone.","https://learn.chatgpt.com/docs/changelog","")]
+        self.assertEqual(self.run_scan(NOW+900),(0,0,4))
+        self.assertEqual(self.sent,[])
+
+    def test_old_social_announcement_does_not_replay(self):
+        self.run_scan()
+        self.data[SOC.id].append(s.Item("old","We have reset the Codex quota for everyone now.","https://x.com/thsottiaux/status/999","Mon, 21 Dec 2026 23:03:00 GMT"))
+        self.assertEqual(self.run_scan(NOW+900),(0,0,4))
+        self.assertEqual(self.sent,[])
+
+    def test_scope_does_not_overstate_plus(self):
+        self.assertIn("Plus",m.announcement_scope("We reset the quota for all Plus users."))
+        self.assertNotIn("所有用户",m.announcement_scope("We reset the quota for all Plus users."))
+
+    def test_negation_and_feature_posts_are_silent(self):
+        for text in ("The quota reset has not completed.", "We have completed the quota reset feature.",
+                     "We are refreshing the quota display", "You will need to wait until your quota resets.",
+                     "My quota was reset today.", "We will launch a quota reset menu tomorrow."):
+            with self.subTest(text=text):
+                self.assertIsNone(m.classify(text,"social"))
+
+    def test_health_only_subject_cannot_be_misread_as_reset(self):
+        self.run_scan()
+        self.data[PAGE.id]=ValueError("failed")
+        for n in range(1,4): self.run_scan(NOW+n*900)
+        self.assertIn("监测故障",self.sent[0][0])
+        self.assertIn("非额度重置通知",self.sent[0][0])
+
+    def test_in_progress_subject_not_completed(self):
+        self.run_scan()
+        self.data[GOO.id].append(item(3,"Resetting Gemini quota again for all Antigravity users!",GOO))
+        self.run_scan(NOW+900)
+        self.assertIn("Antigravity",self.sent[0][0])
+        self.assertIn("进行中（未确认完成）",self.sent[0][0])
+
+    def test_multiple_platforms_have_clear_subject(self):
+        self.run_scan()
+        self.data[SOC.id].append(item(3,"We will reset the Codex quota tomorrow."))
+        self.data[GOO.id].append(item(4,"We have reset the Gemini quota for everyone!",GOO))
+        self.run_scan(NOW+900)
+        subject=self.sent[0][0]
+        self.assertIn("Codex｜额度重置预告",subject)
+        self.assertIn("Antigravity｜额度重置完成公告",subject)
+    def test_email_subject_says_status_and_platform(self):
+        self.run_scan()
+        self.data[SOC.id].append(item(3,"We have reset the Codex quota for everyone now."))
+        self.run_scan(NOW+900)
+        subject,body=self.sent[0]
+        self.assertIn("Codex",subject)
+        self.assertIn("额度重置完成公告",subject)
+        self.assertIn("不等于你的账号已到账",body)
+
+    def test_forecast_subject_never_claims_completion(self):
+        self.run_scan()
+        self.data[SOC.id].append(item(3,"We will reset the Codex quota tomorrow."))
+        self.run_scan(NOW+900)
+        subject,body=self.sent[0]
+        self.assertIn("Codex",subject)
+        self.assertIn("额度重置预告",subject)
+        self.assertNotIn("已重置",subject)
+        self.assertIn("尚未确认生效",body)
 
 class SourceTests(unittest.TestCase):
     def test_social_author_filter(self):
@@ -173,6 +303,11 @@ class SourceTests(unittest.TestCase):
             self.assertEqual(len(s.fetch_timeline(SOC)),1)
             self.assertIn("count=20&with_replies=1",fetch.call_args_list[1].args[0])
             self.assertTrue(fetch.call_args_list[2].args[0].endswith("?count=20"))
+    def test_timeline_upstream_500_fallback(self):
+        error=urllib.error.HTTPError("https://api.fxtwitter.com/",500,"upstream error",{},None)
+        raw=json.dumps({"results":[{"id":"11","author":{"screen_name":"thsottiaux"},"text":"Quota reset!"}]}).encode()
+        with patch("sources.fetch_bytes",side_effect=[error,error,raw]):
+            self.assertEqual(len(s.fetch_timeline(SOC)),1)
     def test_timeline_no_bypass_for_forbidden(self):
         error=urllib.error.HTTPError("https://api.fxtwitter.com/",403,"Forbidden",{},None)
         with patch("sources.fetch_bytes",side_effect=error) as fetch:
@@ -199,7 +334,7 @@ class SourceTests(unittest.TestCase):
         with patch("sources.fetch_bytes",return_value=html):
             b=s.blog_fallback(BLOG)
         self.assertEqual(a[0].key,b[0].key)
-        self.assertEqual(m.classify(a[0].text,"rss"),"policy")
+        self.assertIsNone(m.classify(a[0].text,"rss"))
     def test_transient_retry(self):
         response=MagicMock()
         response.__enter__.return_value.read.return_value=b"ok"

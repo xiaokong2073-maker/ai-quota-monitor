@@ -17,6 +17,15 @@ from zoneinfo import ZoneInfo
 SMTP_HOST = "smtp.qq.com"
 SMTP_PORT = 465
 BEIJING = ZoneInfo("Asia/Shanghai")
+RESET_STATUS = {
+    "reset_done": ("额度重置完成公告", "公开来源明确说明重置已完成。"),
+    "reset_forecast": ("额度重置预告（尚未确认生效）", "公开来源预告将进行额度重置，尚未确认生效。"),
+    "reset_in_progress": ("额度重置进行中（未确认完成）", "公开来源明确表示正在重置额度，未确认全部完成。"),
+    "reset_announced": ("额度重置声明（未确认完成）", "公开来源明确提到额外额度重置，但没有确认完成。"),
+    "reset_granted": ("一次性重置卡已发放（需手动使用）", "公开来源宣布发放一次性重置权益；发放不等于额度已重置，需核对账号并按说明使用。"),
+    "reset_grant_in_progress": ("一次性重置卡发放中（未确认到账）", "公开来源宣布正在发放一次性重置权益，未确认全部发放完成；发放不等于额度已重置。"),
+    "reset_grant_forecast": ("一次性重置卡发放预告", "公开来源预告将发放一次性重置权益，目前未确认发放或生效。"),
+}
 
 
 @dataclass(frozen=True)
@@ -26,6 +35,10 @@ class Event:
     link: str
     pub_date: str
     description: str
+    product: str = ""
+    category: str = ""
+    source: str = ""
+    scope: str = ""
 
 
 def local_time(value: str) -> str:
@@ -43,19 +56,31 @@ def local_time(value: str) -> str:
 def build_digest(events: list[Event], notices: list[str] | None = None, *,
                  detected_at: str = "") -> tuple[str, str]:
     notices = notices or []
-    lines = ["AI 额度公告监测 · V2", f"检测时间：{local_time(detected_at)}"]
+    lines = ["AI 额度重置监测 · V3（仅明确重置公告）", f"检测时间：{local_time(detected_at)}"]
     if events:
-        lines.extend(["", f"【新额度相关动态：{len(events)} 条】"])
-        for i, event in enumerate(events, 1):
-            lines.extend(["", f"{i}. {event.title}", f"发布时间：{local_time(event.pub_date)}",
-                          event.description, f"原文：{event.link}"])
-        lines.extend(["", "公开来源的关键词匹配需结合原文核对；规则变动、预告不等于个人账号额度已到账。"])
+        groups = {}
+        for event in events:
+            label, _ = RESET_STATUS[event.category]
+            key = (event.product, label)
+            groups[key] = groups.get(key, 0) + 1
+        summary = [f"{product}｜{label}" + (f" ×{n}" if n > 1 else "") for (product,label),n in groups.items()]
+        subject = "【" + "；".join(summary[:3]) + (f"；另{len(summary)-3}类" if len(summary)>3 else "") + "】"
+        lines.extend(["", "【结论速览】", *[f"• {x}" for x in summary], "以上是公开公告，不等于你的账号已到账；请以账号实况为准。"])
+        for i,event in enumerate(events,1):
+            _, conclusion = RESET_STATUS[event.category]
+            lines.extend(["",f"{i}. {event.title}", f"中文结论：{conclusion}",
+                          f"适用对象：{event.scope or '原文未明确'}",
+                          f"公告发布时间：{local_time(event.pub_date)}（不是实际生效时间）",
+                          f"来源：{event.source}",f"公告原文：{event.description}",f"原文链接：{event.link}"])
+    elif any("数据源故障" in n for n in notices):
+        subject = "【监测故障｜非额度重置通知】"
+    elif any("数据源恢复" in n for n in notices):
+        subject = "【监测恢复｜非额度重置通知】"
+    else:
+        subject = "【每周健康报告｜非额度重置通知】"
     if notices:
-        lines.extend(["", "【监测运行状态】", *notices])
-    lines.extend(["", "项目： https://github.com/xiaokong2073-maker/ai-quota-monitor"])
-    subject = f"AI 额度监测｜{len(events)} 条新动态" if events else "AI 额度监测｜运行状态提醒"
-    if events and notices:
-        subject += f" · {len(notices)} 条运行提醒"
+        lines.extend(["", "【监测运行状态（与额度是否重置无关）】", *notices])
+    lines.extend(["", "项目：https://github.com/xiaokong2073-maker/ai-quota-monitor"])
     return subject, "\n".join(lines)
 
 
@@ -95,8 +120,8 @@ def main() -> int:
     ap.add_argument("--test", action="store_true", required=True)
     ap.parse_args()
     try:
-        send_mail("AI 额度监测｜QQ 邮箱测试",
-                  "收到此邮件说明 QQ 邮箱发送通道已接通。该邮件为手动测试。")
+        send_mail("【V3 邮箱测试｜非额度重置通知】",
+                  "收到此邮件说明 QQ 邮箱发送通道已接通。本邮件仅用于测试，不代表任何平台已经重置额度。")
         print("SMTP 服务器已接受测试邮件，请查看收件箱及垃圾邮件。")
         return 0
     except ValueError as exc:

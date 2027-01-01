@@ -3,7 +3,7 @@
   "failure_alert_after": 3,
   "history_days": 90,
   "max_seen_per_source": 3000,
-  "weekly_report": true,
+  "weekly_report": false,
   "sources": [
     {"id":"thsottiaux","kind":"social","product":"Codex","name":"Codex · Tibo","handle":"thsottiaux"},
     {"id":"_mohansolo","kind":"social","product":"Antigravity","name":"Antigravity · Mohan","handle":"_mohansolo"},
